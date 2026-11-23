@@ -176,7 +176,7 @@ def create_session(due_date: str, status: str = "Backlog"):
         "projectId": LINEAR_PROJECT_ID,
         "title": f"UCD Session: {nice_date} - volunteer needed",
         "dueDate": due_date,
-        "description": f"## UCD Playback Session\n\n**Date:** Monday {nice_date}\n\n**Presenter:** _Volunteer needed!_\n\n**Theme:** TBC\n\n**Topic:** TBC\n\n---\n\n**To volunteer:** Assign yourself to this issue, pick a theme label, and update the title with your topic.",
+        "description": f"## Session details\n* **Host:** _Volunteer needed!_\n* **Theme:** TBC\n* **Topic:** TBC\n\n**To volunteer:**\n- click 'Assign' to add your name to the card\n- add your name to the issue title (remove 'volunteer needed!')\n- add your name to the 'Host' section in the description\n- add a description to the 'Topic' section in the description\n- add a theme (Research, Design, Planning, Playback) to the 'Theme' section in the description",
     }
     
     if status_id:
@@ -281,17 +281,25 @@ def announce_this_monday():
     assignee = session.get("assignee")
     
     if assignee:
-        presenter = assignee.get("displayName") or assignee.get("name")
+        host = assignee.get("displayName") or assignee.get("name")
         topic = session.get("title", "").replace("UCD Session: ", "").replace(f"{this_monday_nice} - ", "")
-        print(f"  ✓ Has presenter: {presenter}")
-        post_to_slack(
-            f"*Hey everyone!* :sunny: Quick reminder: next Monday's session is {topic} being presented by {presenter}.\n\n"
-            f"<{LINEAR_VIEW_URL}|See all upcoming sessions> and add your details to volunteer."
-        )
+        print(f"  ✓ Has host: {host}")
+        
+        # Check if there's an actual topic (not just "volunteer needed" or similar)
+        if topic and topic.lower() not in ["volunteer needed", "volunteer needed!"]:
+            post_to_slack(
+                f"*Hey everyone!* :sunny: next Monday's UCD session is {topic} being hosted by {host}.\n\n"
+                f"<{LINEAR_VIEW_URL}|See all upcoming sessions> and add your details to volunteer."
+            )
+        else:
+            post_to_slack(
+                f"*Hey everyone!* :sunny: next Monday's UCD session is being hosted by {host}.\n\n"
+                f"<{LINEAR_VIEW_URL}|See all upcoming sessions> and add your details to volunteer."
+            )
     else:
-        print(f"  ✗ No presenter!")
+        print(f"  ✗ No host!")
         post_to_slack(
-            f"*Hey everyone!* :heart_hands: This Monday's session ({this_monday_nice}) needs a presenter!\n\n"
+            f"*Hey everyone!* :heart_hands: This Monday's session ({this_monday_nice}) needs a host!\n\n"
             f"Please <{session['url']}|volunteer if you have time>. "
             f"You can also <{LINEAR_VIEW_URL}|see all upcoming sessions>."
         )

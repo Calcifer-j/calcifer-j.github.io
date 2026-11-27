@@ -1,8 +1,17 @@
+import json
 import os
+import re
 import sys
 import requests
-from datetime import datetime, timedelta, timezone
-from config import ASSIGNEE_USER_ID, DONE_INBOX_DOCUMENT_ID
+from datetime import datetime, timezone
+from config import (
+    ASSIGNEE_USER_ID,
+    DONE_INBOX_DOCUMENT_ID,
+    STATE_FILENAME,
+    FIRST_RUN_CUTOFF,
+)
+
+STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), STATE_FILENAME)
 
 # Force unbuffered output
 sys.stdout.reconfigure(line_buffering=True)
@@ -41,21 +50,42 @@ def linear_query(query: str, variables: dict = None):
     return data
 
 
-def get_week_window(now: datetime = None):
-    """Return (monday_start, friday_end) as UTC datetimes for the week of `now`.
+def parse_iso(ts: str) -> datetime:
+    """Parse an ISO 8601 timestamp (accepting a trailing 'Z') to a UTC datetime."""
+    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
-    Monday 00:00:00 to Friday 23:59:59 UTC. If run on the Friday at 23:59 (the
-    scheduled time), this covers that same week's Mon->Fri.
+
+def read_last_successful_run() -> datetime:
+    """Return the lastSuccessfulRun cutoff.
+
+    Reads the committed state file; falls back to FIRST_RUN_CUTOFF when there is
+    no stored timestamp yet (first run).
     """
-    if now is None:
-        now = datetime.now(timezone.utc)
-    # Monday is weekday 0
-    monday = now - timedelta(days=now.weekday())
-    monday_start = monday.replace(hour=0, minute=0, second=0, microsecond=0)
-    friday_end = (monday_start + timedelta(days=4)).replace(
-        hour=23, minute=59, second=59, microsecond=0
-    )
-    return monday_start, friday_end
+    if os.path.exists(STATE_PATH):
+        try:
+            with open(STATE_PATH, "r") as f:
+                state = json.load(f)
+            stored = state.get("lastSuccessfulRun")
+            if stored:
+                print(f"  lastSuccessfulRun (from state file): {stored}")
+                return parse_iso(stored)
+        except (json.JSONDecodeError, OSError) as exc:
+            print(f"  ⚠ Could not read state file ({exc}); using first-run cutoff")
+    print(f"  No stored timestamp; using first-run cutoff: {FIRST_RUN_CUTOFF}")
+    return parse_iso(FIRST_RUN_CUTOFF)
+
+
+def write_last_successful_run(now: datetime):
+    """Persist the lastSuccessfulRun timestamp. Called ONLY after a fully
+    successful run (issues fetched and document updated without error)."""
+    iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(STATE_PATH, "w") as f:
+        json.dump({"lastSuccessfulRun": iso}, f, indent=2)
+        f.write("\n")
+    print(f"  Wrote lastSuccessfulRun: {iso}")
 
 
 def format_completed_date(completed_at: str) -> str:
@@ -66,14 +96,15 @@ def format_completed_date(completed_at: str) -> str:
     return dt.strftime("%d %b %Y")
 
 
-def fetch_completed_issues(monday_start: datetime, friday_end: datetime):
-    """Fetch all issues assigned to me, completed within the week window.
+def fetch_completed_issues(cutoff: datetime, now: datetime):
+    """Fetch all issues assigned to me, completed after `cutoff` up to `now`.
 
-    Server-side filter on assignee, completed state type and completedAt range.
-    Pages through results and through each issue's comments.
+    Server-side filter on assignee, completed state type and completedAt range
+    (completedAt > cutoff AND completedAt <= now). Pages through results and
+    through each issue's comments.
     """
     query = """
-    query CompletedThisWeek($filter: IssueFilter!, $after: String) {
+    query CompletedSince($filter: IssueFilter!, $after: String) {
       issues(filter: $filter, first: 50, after: $after) {
         pageInfo {
           hasNextPage
@@ -104,8 +135,8 @@ def fetch_completed_issues(monday_start: datetime, friday_end: datetime):
         "assignee": {"id": {"eq": ASSIGNEE_USER_ID}},
         "state": {"type": {"eq": "completed"}},
         "completedAt": {
-            "gte": monday_start.isoformat(),
-            "lte": friday_end.isoformat(),
+            "gt": cutoff.isoformat(),
+            "lte": now.isoformat(),
         },
     }
 
@@ -182,7 +213,10 @@ def format_issue_block(issue: dict) -> str:
     description = issue.get("description") or "None"
 
     lines = []
-    lines.append(f"## {identifier} — {title}")
+    # Wrap the identifier in backticks so Linear keeps it as literal inline-code
+    # text instead of auto-converting it into an issue embed. This keeps the
+    # stored heading stable so future dedupe checks still find the ID.
+    lines.append(f"## `{identifier}` — {title}")
     lines.append(f"- Completed: {completed}")
     lines.append(f"- Team: {team}")
     lines.append(f"- Project: {project}")
@@ -248,43 +282,71 @@ def update_document_content(content: str):
         raise Exception("documentUpdate did not report success")
 
 
+def issue_id_present(identifier: str, content: str) -> bool:
+    """True if `identifier` already appears in the document content in ANY form.
+
+    Linear may store the ID as plain text (`AIG-65`), as an embed attribute
+    (`label="AIG-65"`), or inside the issue URL (`/issue/AIG-65/`). We match on
+    the identifier itself, not on a heading format. The plain-text match uses a
+    word boundary so `AIG-6` can't false-match `AIG-65`.
+    """
+    if not identifier:
+        return False
+    esc = re.escape(identifier)
+    patterns = [
+        rf"\b{esc}\b",            # plain text, whole token
+        rf'label="{esc}"',        # embed attribute
+        rf"/issue/{esc}/",        # issue URL
+    ]
+    return any(re.search(p, content) for p in patterns)
+
+
 def run():
-    """Main sweep logic - runs every Friday 23:59 UTC."""
+    """Main sweep logic - runs every Friday 23:59 UTC.
+
+    Sweeps issues completed since the last successful run. Only advances the
+    stored timestamp if the whole run succeeds, so a failure retries the same
+    period and nothing is silently missed.
+    """
     print("🧹 Friday Sweep running...")
 
-    monday_start, friday_end = get_week_window()
-    print(f"  Week window: {monday_start.isoformat()} → {friday_end.isoformat()}")
+    now = datetime.now(timezone.utc)
+    cutoff = read_last_successful_run()
+    print(f"  Window: completedAt > {cutoff.isoformat()} and <= {now.isoformat()}")
 
-    issues = fetch_completed_issues(monday_start, friday_end)
-    print(f"  Found {len(issues)} completed issue(s) assigned to me this week")
-
-    if not issues:
-        print("  Nothing to sweep. Done.")
-        return
+    issues = fetch_completed_issues(cutoff, now)
+    print(f"  Found {len(issues)} completed issue(s) assigned to me in window")
 
     # Fetch current inbox content once, for dedupe + append
     existing_content = get_document_content()
 
     new_blocks = []
+    seen = set()  # de-dupe within this run
     for issue in issues:
         identifier = issue.get("identifier", "")
-        heading = f"## {identifier} —"
-        if heading in existing_content:
+        if identifier in seen:
+            print(f"  Skipping {identifier} - duplicate within this run")
+            continue
+        if issue_id_present(identifier, existing_content):
             print(f"  Skipping {identifier} - already in inbox")
             continue
+        seen.add(identifier)
         print(f"  Appending {identifier} - {issue.get('title', '')}")
         new_blocks.append(format_issue_block(issue))
 
-    if not new_blocks:
-        print("  All matching issues already in inbox. Nothing to append.")
-        return
+    if new_blocks:
+        # Append to the end; never overwrite existing inbox content.
+        separator = "\n\n" if existing_content.strip() else ""
+        updated_content = existing_content + separator + "\n\n".join(new_blocks)
+        update_document_content(updated_content)
+        print(f"\n✅ Appended {len(new_blocks)} issue(s) to the Done Inbox.")
+    else:
+        print("  Nothing new to append.")
 
-    # Append to the end; never overwrite existing inbox content.
-    separator = "\n\n" if existing_content.strip() else ""
-    updated_content = existing_content + separator + "\n\n".join(new_blocks)
-
-    update_document_content(updated_content)
-    print(f"\n✅ Done! Appended {len(new_blocks)} issue(s) to the Done Inbox.")
+    # Only reached if everything above succeeded (fetch + any document update
+    # raise on failure). Advance the cutoff so the next run starts from here.
+    write_last_successful_run(now)
+    print("✅ Done!")
 
 
 if __name__ == "__main__":

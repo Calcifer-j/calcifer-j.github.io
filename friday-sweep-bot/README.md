@@ -13,8 +13,9 @@ plain, dumb copy using the Linear GraphQL API.
 
 **Every Friday 23:59 UTC:**
 1. Finds all issues where assignee = me, status type = completed (Done), and
-   `completedAt` falls within the current week (Mon 00:00 → Fri 23:59 UTC).
-   Everything that matches is included, including personal/admin issues.
+   `completedAt` falls in the sweep window — since the last successful run up to
+   now (`completedAt > lastSuccessfulRun` and `<= now`). Everything that matches
+   is included, including personal/admin issues.
 2. For each matching issue, copies verbatim: ID + title, completed date, team,
    project, URL, full description, and all comments (author + body). Comment
    bodies and the description are copied exactly as raw markdown, each on its
@@ -26,11 +27,30 @@ plain, dumb copy using the Linear GraphQL API.
 3. Appends each issue as a raw block to the end of the Done Inbox document. It
    never overwrites or deletes existing inbox content.
 
+### Time window: since the last successful run
+
+The sweep is not a fixed calendar window. Each run covers
+`completedAt > lastSuccessfulRun` and `completedAt <= now`.
+
+- `lastSuccessfulRun` is persisted in `last_run.json` (committed back by the
+  workflow after a successful run).
+- On the very first run, when no timestamp is stored yet, the cutoff defaults to
+  `2026-11-23T00:00:00Z` (set as `FIRST_RUN_CUTOFF` in `config.py`).
+- The timestamp is advanced to `now` **only if the whole run succeeds** (issues
+  fetched AND the document updated without error). On any failure it is left
+  unchanged, so the next run retries the same period and nothing is missed.
+
 ### Idempotency
 
-Before appending, it checks whether the document already contains a
-`## <ID> —` heading for that issue, and skips it if so. Re-runs are safe and a
-week can be swept twice without creating duplicates.
+Before appending, it builds the set of issue IDs already in the document and
+skips any issue already present. It detects an ID in any stored form: plain text
+(`AIG-65`), embed attribute (`label="AIG-65"`), and the issue URL
+(`/issue/AIG-65/`) — Linear auto-converts a bare ID into an embed, so matching on
+the heading text alone is not reliable. The issue ID in the heading is written
+wrapped in backticks (`` ## `AIG-65` — title ``) so Linear keeps it as literal
+text and the stored format stays stable for future dedupe checks. Issues are
+also de-duplicated within a single run. Re-runs are safe and a period can be
+swept twice without creating duplicates.
 
 ### What it does NOT do
 

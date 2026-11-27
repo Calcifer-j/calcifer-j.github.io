@@ -12,6 +12,8 @@ on:
 jobs:
   sweep:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -28,3 +30,15 @@ jobs:
         env:
           LINEAR_API_KEY: ${{ secrets.FRIDAY_SWEEP_LINEAR_API_KEY }}
         run: python friday-sweep-bot/bot.py
+
+      - name: Commit updated state
+        run: |
+          if [[ -n "$(git status --porcelain friday-sweep-bot/last_run.json)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add friday-sweep-bot/last_run.json
+            git commit -m "Friday Sweep: update lastSuccessfulRun"
+            git push
+          else
+            echo "No state change to commit."
+          fi

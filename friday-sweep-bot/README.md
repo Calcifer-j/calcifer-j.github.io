@@ -72,8 +72,10 @@ In the repo → Settings → Secrets and variables → Actions:
 
 ### 3. Config
 Non-secret IDs live in `config.py`:
-- `ASSIGNEE_USER_ID` — my Linear user ID
 - `DONE_INBOX_DOCUMENT_ID` — the Done Inbox document ID
+
+The user whose completed issues get swept is resolved automatically from the
+API key (via Linear's `viewer` query), so there's no user ID to set.
 
 ## Manual run
 

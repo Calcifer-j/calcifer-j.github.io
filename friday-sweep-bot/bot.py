@@ -5,7 +5,6 @@ import sys
 import requests
 from datetime import datetime, timezone
 from config import (
-    ASSIGNEE_USER_ID,
     DONE_INBOX_DOCUMENT_ID,
     STATE_FILENAME,
     FIRST_RUN_CUTOFF,
@@ -96,7 +95,29 @@ def format_completed_date(completed_at: str) -> str:
     return dt.strftime("%d %b %Y")
 
 
-def fetch_completed_issues(cutoff: datetime, now: datetime):
+def fetch_viewer_id() -> str:
+    """Return the authenticated user's ID, resolved from LINEAR_API_KEY.
+
+    The API key identifies the user, so the assignee filter always matches the
+    key's owner - there is nothing to configure and nothing to mismatch.
+    """
+    query = """
+    query Viewer {
+      viewer {
+        id
+        name
+      }
+    }
+    """
+    result = linear_query(query)
+    viewer = result.get("data", {}).get("viewer")
+    if not viewer or not viewer.get("id"):
+        raise Exception("Could not resolve authenticated user from API key")
+    print(f"  Authenticated as: {viewer.get('name', '')} ({viewer['id']})")
+    return viewer["id"]
+
+
+def fetch_completed_issues(assignee_user_id: str, cutoff: datetime, now: datetime):
     """Fetch all issues assigned to me, completed after `cutoff` up to `now`.
 
     Server-side filter on assignee, completed state type and completedAt range
@@ -132,7 +153,7 @@ def fetch_completed_issues(cutoff: datetime, now: datetime):
     """
 
     issue_filter = {
-        "assignee": {"id": {"eq": ASSIGNEE_USER_ID}},
+        "assignee": {"id": {"eq": assignee_user_id}},
         "state": {"type": {"eq": "completed"}},
         "completedAt": {
             "gt": cutoff.isoformat(),
@@ -311,10 +332,11 @@ def run():
     print("🧹 Friday Sweep running...")
 
     now = datetime.now(timezone.utc)
+    assignee_user_id = fetch_viewer_id()
     cutoff = read_last_successful_run()
     print(f"  Window: completedAt > {cutoff.isoformat()} and <= {now.isoformat()}")
 
-    issues = fetch_completed_issues(cutoff, now)
+    issues = fetch_completed_issues(assignee_user_id, cutoff, now)
     print(f"  Found {len(issues)} completed issue(s) assigned to me in window")
 
     # Fetch current inbox content once, for dedupe + append

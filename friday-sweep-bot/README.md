@@ -72,7 +72,10 @@ In the repo → Settings → Secrets and variables → Actions:
 
 ### 3. Config
 Non-secret IDs live in `config.py`:
-- `DONE_INBOX_DOCUMENT_ID` — the Done Inbox document ID
+- `DONE_INBOX_DOCUMENT_ID` — the Done Inbox document ID. This accepts either
+  the document's full internal ID (UUID), or the slug at the end of the document
+  URL (the part after the last `/`, e.g. `done-inbox-achievement-tracking-8fe2ef7a82a8`).
+  A slug is resolved to the UUID automatically on each run.
 
 The user whose completed issues get swept is resolved automatically from the
 API key (via Linear's `viewer` query), so there's no user ID to set.

@@ -49,6 +49,78 @@ def linear_query(query: str, variables: dict = None):
     return data
 
 
+UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def resolve_document_id(value: str) -> str:
+    """Resolve DONE_INBOX_DOCUMENT_ID to Linear's internal document UUID.
+
+    DONE_INBOX_DOCUMENT_ID may be given in either of two forms:
+      - Linear's full internal UUID, e.g. "63cf1740-aa8c-46ed-a43d-90dfd6d4179f"
+        (used directly, exactly as before), or
+      - the URL slug copied from the end of the document URL, e.g.
+        "done-inbox-achievement-tracking-8fe2ef7a82a8" (the part after the last
+        "/"). This is what the setup guide tells users to copy.
+
+    Linear's `document(id:)` query only accepts the UUID, so a slug is resolved
+    to the UUID here before any document query runs. The slug's final
+    hyphen-delimited segment is Linear's `slugId`, which we match against.
+    """
+    value = (value or "").strip()
+    if not value:
+        raise Exception(
+            "DONE_INBOX_DOCUMENT_ID is empty. Set it to the document's full ID "
+            "(UUID) or the slug from the end of the document URL."
+        )
+
+    # Already a UUID: use it directly, as before.
+    if UUID_RE.match(value):
+        return value
+
+    # Otherwise treat it as a slug. Tolerate a full URL being pasted by taking
+    # the part after the last "/", then the slugId is its final "-" segment.
+    slug = value.rstrip("/").rsplit("/", 1)[-1]
+    slug_id = slug.rsplit("-", 1)[-1]
+
+    query = """
+    query Documents($after: String) {
+      documents(first: 50, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id slugId url }
+      }
+    }
+    """
+    after = None
+    while True:
+        result = linear_query(query, {"after": after})
+        block = result.get("data", {}).get("documents", {})
+        for doc in block.get("nodes", []):
+            doc_slug_id = doc.get("slugId") or ""
+            doc_url = doc.get("url") or ""
+            if (
+                doc_slug_id == slug_id
+                or doc_slug_id == slug
+                or doc_url.rstrip("/").endswith("/" + slug)
+            ):
+                print(f"  Resolved document slug '{value}' to ID {doc['id']}")
+                return doc["id"]
+        page = block.get("pageInfo", {})
+        if page.get("hasNextPage"):
+            after = page.get("endCursor")
+        else:
+            break
+
+    raise Exception(
+        f"Could not resolve DONE_INBOX_DOCUMENT_ID '{value}' to a Linear "
+        "document. Paste the slug from the end of the document URL (the part "
+        "after the last '/'), the full document URL, or the full document ID "
+        "(UUID) into config.py."
+    )
+
+
 def parse_iso(ts: str) -> datetime:
     """Parse an ISO 8601 timestamp (accepting a trailing 'Z') to a UTC datetime."""
     dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
@@ -57,11 +129,13 @@ def parse_iso(ts: str) -> datetime:
     return dt
 
 
-def read_last_successful_run() -> datetime:
+def read_last_successful_run(now: datetime) -> datetime:
     """Return the lastSuccessfulRun cutoff.
 
     Reads the committed state file; falls back to FIRST_RUN_CUTOFF when there is
-    no stored timestamp yet (first run).
+    no stored timestamp yet (first run). If FIRST_RUN_CUTOFF is blank/empty,
+    falls back to `now`, so a first run with no configured cutoff starts from
+    now and sweeps nothing older than itself.
     """
     if os.path.exists(STATE_PATH):
         try:
@@ -73,8 +147,11 @@ def read_last_successful_run() -> datetime:
                 return parse_iso(stored)
         except (json.JSONDecodeError, OSError) as exc:
             print(f"  ⚠ Could not read state file ({exc}); using first-run cutoff")
-    print(f"  No stored timestamp; using first-run cutoff: {FIRST_RUN_CUTOFF}")
-    return parse_iso(FIRST_RUN_CUTOFF)
+    if FIRST_RUN_CUTOFF and FIRST_RUN_CUTOFF.strip():
+        print(f"  No stored timestamp; using first-run cutoff: {FIRST_RUN_CUTOFF}")
+        return parse_iso(FIRST_RUN_CUTOFF)
+    print("  No stored timestamp and no first-run cutoff set; starting from now")
+    return now
 
 
 def write_last_successful_run(now: datetime):
@@ -268,7 +345,7 @@ def format_issue_block(issue: dict) -> str:
     return "\n".join(lines)
 
 
-def get_document_content() -> str:
+def get_document_content(document_id: str) -> str:
     """Fetch the current markdown content of the Done Inbox document."""
     query = """
     query GetDocument($id: String!) {
@@ -279,14 +356,14 @@ def get_document_content() -> str:
       }
     }
     """
-    result = linear_query(query, {"id": DONE_INBOX_DOCUMENT_ID})
+    result = linear_query(query, {"id": document_id})
     doc = result.get("data", {}).get("document")
     if not doc:
-        raise Exception(f"Document {DONE_INBOX_DOCUMENT_ID} not found")
+        raise Exception(f"Document {document_id} not found")
     return doc.get("content") or ""
 
 
-def update_document_content(content: str):
+def update_document_content(document_id: str, content: str):
     """Save new markdown content to the Done Inbox document (plain write)."""
     query = """
     mutation UpdateDocument($id: String!, $content: String!) {
@@ -296,7 +373,7 @@ def update_document_content(content: str):
     }
     """
     result = linear_query(
-        query, {"id": DONE_INBOX_DOCUMENT_ID, "content": content}
+        query, {"id": document_id, "content": content}
     )
     success = result.get("data", {}).get("documentUpdate", {}).get("success")
     if not success:
@@ -333,14 +410,15 @@ def run():
 
     now = datetime.now(timezone.utc)
     assignee_user_id = fetch_viewer_id()
-    cutoff = read_last_successful_run()
+    document_id = resolve_document_id(DONE_INBOX_DOCUMENT_ID)
+    cutoff = read_last_successful_run(now)
     print(f"  Window: completedAt > {cutoff.isoformat()} and <= {now.isoformat()}")
 
     issues = fetch_completed_issues(assignee_user_id, cutoff, now)
     print(f"  Found {len(issues)} completed issue(s) assigned to me in window")
 
     # Fetch current inbox content once, for dedupe + append
-    existing_content = get_document_content()
+    existing_content = get_document_content(document_id)
 
     new_blocks = []
     seen = set()  # de-dupe within this run
@@ -360,7 +438,7 @@ def run():
         # Append to the end; never overwrite existing inbox content.
         separator = "\n\n" if existing_content.strip() else ""
         updated_content = existing_content + separator + "\n\n".join(new_blocks)
-        update_document_content(updated_content)
+        update_document_content(document_id, updated_content)
         print(f"\n✅ Appended {len(new_blocks)} issue(s) to the Done Inbox.")
     else:
         print("  Nothing new to append.")

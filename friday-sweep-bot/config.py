@@ -8,6 +8,13 @@
 
 # The "Done Inbox (achievement tracking)" document to append to.
 # Parented to the "Performance 2026 to 2027" project.
+# This may be EITHER:
+#   - the document's full internal ID (UUID), e.g.
+#     "63cf1740-aa8c-46ed-a43d-90dfd6d4179f", or
+#   - the slug at the end of the document URL, e.g.
+#     "done-inbox-achievement-tracking-8fe2ef7a82a8" (the part after the last
+#     "/"). A full document URL also works.
+# A slug is resolved to the UUID automatically at run time.
 DONE_INBOX_DOCUMENT_ID = "63cf1740-aa8c-46ed-a43d-90dfd6d4179f"
 
 # Name of the committed state file holding the lastSuccessfulRun timestamp.

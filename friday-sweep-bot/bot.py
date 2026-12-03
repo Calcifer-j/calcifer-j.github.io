@@ -406,7 +406,7 @@ def issue_id_present(identifier: str, content: str) -> bool:
 
 
 def run():
-    """Main sweep logic - runs every Friday 23:59 UTC.
+    """Main sweep logic - runs every Friday 23:15 UTC.
 
     Sweeps issues completed since the last successful run. Only advances the
     stored timestamp if the whole run succeeds, so a failure retries the same

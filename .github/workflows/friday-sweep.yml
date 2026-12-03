@@ -2,9 +2,10 @@ name: Friday Sweep
 
 on:
   schedule:
-    # Every Friday at 23:59 UTC (UTC = GMT in winter; ~1h BST drift in summer
-    # is fine at near-midnight).
-    - cron: '59 23 * * 5'
+    # Every Friday at 23:15 UTC - safely after the working day so late-Friday
+    # work is still picked up, and off the busiest slots (23:59 and on-the-hour)
+    # when GitHub runs scheduled jobs late.
+    - cron: '15 23 * * 5'
 
   # Allow manual trigger (for testing)
   workflow_dispatch:

@@ -21,6 +21,11 @@ DONE_INBOX_DOCUMENT_ID = "63cf1740-aa8c-46ed-a43d-90dfd6d4179f"
 # Stored next to bot.py and updated (and committed) only after a successful run.
 STATE_FILENAME = "last_run.json"
 
-# First-run cutoff: if there is no stored timestamp yet, sweep issues completed
-# after this instant. Only used until the first successful run writes state.
-FIRST_RUN_CUTOFF = "2026-11-23T00:00:00Z"
+# First-run cutoff: only used until the first successful run writes state.
+#   blank = capture everything on the first run (recommended). Sweeps ALL
+#     completed issues assigned to you, with no lower bound on completedAt.
+#   a date = start from that date instead, e.g. "2026-11-23T00:00:00Z", so only
+#     work completed on or after that instant is swept.
+# After the first successful run, this is ignored: each run sweeps only work
+# completed since the previous run.
+FIRST_RUN_CUTOFF = ""

@@ -129,13 +129,15 @@ def parse_iso(ts: str) -> datetime:
     return dt
 
 
-def read_last_successful_run(now: datetime) -> datetime:
-    """Return the lastSuccessfulRun cutoff.
+def read_last_successful_run(now: datetime):
+    """Return the lastSuccessfulRun cutoff, or None for no lower bound.
 
     Reads the committed state file; falls back to FIRST_RUN_CUTOFF when there is
-    no stored timestamp yet (first run). If FIRST_RUN_CUTOFF is blank/empty,
-    falls back to `now`, so a first run with no configured cutoff starts from
-    now and sweeps nothing older than itself.
+    no stored timestamp yet (first run). If FIRST_RUN_CUTOFF is blank/empty on a
+    first run, returns None, meaning sweep ALL completed issues with no lower
+    bound on completedAt (only completedAt <= now). This captures the whole
+    history by default; the run then writes last_run.json as normal, so every
+    later run only picks up work completed since the previous run.
     """
     if os.path.exists(STATE_PATH):
         try:
@@ -150,8 +152,8 @@ def read_last_successful_run(now: datetime) -> datetime:
     if FIRST_RUN_CUTOFF and FIRST_RUN_CUTOFF.strip():
         print(f"  No stored timestamp; using first-run cutoff: {FIRST_RUN_CUTOFF}")
         return parse_iso(FIRST_RUN_CUTOFF)
-    print("  No stored timestamp and no first-run cutoff set; starting from now")
-    return now
+    print("  No stored timestamp and no first-run cutoff set; sweeping all history")
+    return None
 
 
 def write_last_successful_run(now: datetime):
@@ -194,12 +196,15 @@ def fetch_viewer_id() -> str:
     return viewer["id"]
 
 
-def fetch_completed_issues(assignee_user_id: str, cutoff: datetime, now: datetime):
-    """Fetch all issues assigned to me, completed after `cutoff` up to `now`.
+def fetch_completed_issues(assignee_user_id: str, cutoff, now: datetime):
+    """Fetch all issues assigned to me, completed up to `now`.
 
-    Server-side filter on assignee, completed state type and completedAt range
-    (completedAt > cutoff AND completedAt <= now). Pages through results and
-    through each issue's comments.
+    Server-side filter on assignee, completed state type and completedAt range.
+    When `cutoff` is a datetime, only issues with completedAt > cutoff AND
+    completedAt <= now are returned. When `cutoff` is None (first run with a
+    blank FIRST_RUN_CUTOFF), there is no lower bound: all completed issues with
+    completedAt <= now are returned. Pages through results and through each
+    issue's comments.
     """
     query = """
     query CompletedSince($filter: IssueFilter!, $after: String) {
@@ -229,13 +234,14 @@ def fetch_completed_issues(assignee_user_id: str, cutoff: datetime, now: datetim
     }
     """
 
+    completed_at_filter = {"lte": now.isoformat()}
+    if cutoff is not None:
+        completed_at_filter["gt"] = cutoff.isoformat()
+
     issue_filter = {
         "assignee": {"id": {"eq": assignee_user_id}},
         "state": {"type": {"eq": "completed"}},
-        "completedAt": {
-            "gt": cutoff.isoformat(),
-            "lte": now.isoformat(),
-        },
+        "completedAt": completed_at_filter,
     }
 
     issues = []
@@ -412,7 +418,10 @@ def run():
     assignee_user_id = fetch_viewer_id()
     document_id = resolve_document_id(DONE_INBOX_DOCUMENT_ID)
     cutoff = read_last_successful_run(now)
-    print(f"  Window: completedAt > {cutoff.isoformat()} and <= {now.isoformat()}")
+    if cutoff is None:
+        print(f"  Window: all completed issues up to <= {now.isoformat()}")
+    else:
+        print(f"  Window: completedAt > {cutoff.isoformat()} and <= {now.isoformat()}")
 
     issues = fetch_completed_issues(assignee_user_id, cutoff, now)
     print(f"  Found {len(issues)} completed issue(s) assigned to me in window")
